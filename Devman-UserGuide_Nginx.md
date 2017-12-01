@@ -83,7 +83,7 @@ sudo -S su - user -c "/path/to/updagtehook.sh 2>&1 >> $logfile"
  }
 </pre>
 === 配置 trac 的 SSO ===
-根据 http://project.0dayku.com/dmprojs/trac/0dayku/wiki/TracStandalone#UsingAuthentication
+根据 http://project.hackos.org/dmprojs/trac/hackos/wiki/TracStandalone#UsingAuthentication
 trac 的 plugin 中添加
 remote-user-auth.py
 <pre>
