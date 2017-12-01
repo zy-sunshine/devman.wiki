@@ -1,0 +1,148 @@
+= devman 维护要点 =
+
+由于 devman 站点是使用 setup.py 安装部署到系统中的，所以它的代码储存于 /usr/lib/python2.7/site-packages/devman 中。除非是临时性的 hotfix，否则无需直接进入此目录进行修改。
+
+devman 在实际部署运行服务器上的工作目录(workdir)与代码是分离的。其 workdir 在 /home/apache/devman 之中。由于 devman 是挂在 apache 的 mod_wsgi 下的，而 apache 是以 apache 用户、apache 组的身份运行的。所以 /home/apache/devman 这个目录中，由 devman 实际使用的内容，都是归属于 apache 用户、apache 组的(部分文件属于 root，系备份)。
+
+== /home/apache/devman 的内容说明 ==
+
+* config.json：文件，devman 配置信息；
+* git：目录，所有 git repo 储存于此。为允许git组用户访问，此目录必须属于git用户、git组；
+* manage.py：链接，用于执行各类 django 管理命令。较为常用的是 syncdb
+* devman.sqlite3：文件，devman主数据库
+* devman.wsgi：链接，与 apache mod_wsgi 对接的 WSGI 脚本；
+* svn：目录，所有 svn repo 储存于此。
+* trac：目录，所有 trac 储存于此。
+* 其他文件多为临时的、备份的文件。
+
+== 安全管理要点 ==
+
+由于 devman 管理着果壳研发中心的核心资源，其数据安全极为重要。因为进行管理操作前，务必进行数据备份。备份的重点对象包括：devman 数据库(当前是 sqlite3 数据库，即备份 devman.sqlite3 文件)，备份各个 svn、git、trac 目录。当然，出于效率的考虑，只需要备份被操作的部分。
+
+== 子系统管理 ==
+
+devman 目前支持 svn、git、trac 三类子系统。提供了一个子系统扫描工具。考虑到 svn、git、trac 中内容的重要性，不允许在网页上添加、删除子系统。要添加新的子系统，必须 ssh进入到服务器主机中进行。
+
+所有的 svn、git、trac内容，必须根据其分类放置在相应的子目录中。
+
+其中 git repo 必须归属 git 用户、git组。访问权限必须是：0770（目录）、0660（文件）。惟有如此方可确保git组的用户能够访问到，所有具有git权限的用户，都处于git组。
+
+由于 svn、trac 都是通过apache配置访问的，所有的svn、trac内容都必须归属 apache 用户、apache组。访问权限为：0700（目录）、0600（文件），只要apache本身有权限访问即可。
+
+下面给出新建 git repo 的推荐命令序列：
+
+<pre>
+$ cd /home/apache/devman/git
+$ git --bare init reponame
+$ chown -R git.git reponame
+$ find reponame -type f | xargs chmod 0660
+$ find reponame -type d | xargs chmod 0770
+</pre>
+
+下面给出新建 svn repo 的推荐命令序列：
+
+<pre>
+$ cd /home/apache/devman/svn
+$ svnadmin create reponame
+$ chown -R www-data.www-data reponame
+$ find reponame -type f | xargs chmod 0600
+$ find reponame -type d | xargs chmod 0700
+</pre>
+
+下面给出新建 tracrepo 的推荐命令序列：
+
+<pre>
+$ cd /home/apache/devman/trac
+$ trac-admin reponame initenv
+$ chown -R www-data.www-data reponame
+$ find reponame -type f | xargs chmod 0600
+$ find reponame -type d | xargs chmod 0700
+</pre>
+
+完成新建目录后，还要运行 devman-subsyssync.py，运行此命令时，当前目录必须为 devman 的工作目录，也就是 /home/apache/devman。这一脚本将刷新 devman 数据库中有关子系统的记录，在 devman 站点上刷新即可看到最新的 repo。
+
+<pre>
+$ cd /home/apache/devman/
+$ devman-subsyssync.py
+Workdir = [/home/apache/devman]
+Add /home/apache/devman/trac/reponame(trac)
+Add /home/apache/devman/git/reponame(git)
+Add /home/apache/devman/svn/reponame(svn)
+</pre>
+
+需要删除子系统，只要直接删除子系统目录(例如要删除 ebook 的 svn repo，只需：rm -rf /home/apache/devman/git/devman)，而后运行 devman-subsyssync.py 即可。但出于安全考虑，通常会直接删除内容，而只是把不需要的内容转移到backup备份目录即可。
+
+新 repo 建立后，任何人都不具备访问权限，需要在 subsys 页面中编辑访问者列表，添加访问权限。
+
+== devman 数据库迁移经验谈 ==
+
+devman 的数据，主要有 devman 数据库、svn repo、git repo、trac 几部分组成。svn、git、trac 的管理前面已经陈述，管理较为复杂的 devman 数据库的迁移。
+
+如果数据库结构，即各个表的结构没有发生变化，那事实上无需做任何数据迁移。如果表结构变化了，那就要进行数据迁移操作。
+
+手工迁移
+
+最常见的表结构变化，是为表增加一个或数个列。对于这类数据迁移，较常见的步骤是（以使用sqlite3及变更 dmroot_dbmember 表为例）：
+
+<pre>
+$ /etc/init.d/apache2 stop # 暂停服务，以避免数据冲突
+$ cd /home/apache/devman
+$ cp devman.sqlite3 devman.sqlite3.bk # 备份数据库；
+$ sqlite3 devman.sqlite3
+sqlite3> .output data.txt  # 将表内容输出到文本文件中；
+sqlite3> SELECT * FROM dmroot_dbmember;  # 实际输出表内容；
+sqlite3> DROP TABLE dmroot_dbmember; # 删除需要变更的表；
+$ ./manage syncdb
+# 这里需要利用 python 脚本来添加、删除数据列。假定输入的数据为 data.txt，输出的数据为 data0.txt
+$ sqlite3 devman.sqlite3
+sqlite3> DELETE FROM dmroot_dbmember; # 删除被变更表中的所有数据；
+sqlite3> .import data0.txt dmroot_dbmember; # 导入所有数据；
+$ /etc/init.d/apache2 start # 重新开启服务；
+</pre>
+由于从 data.txt 生成 data0.txt 的脚本通常与细节相关，这里只给出参考脚本(例如在第三列后插入一列空值)如下：
+
+<pre>
+outldm = []
+for ln in open('data.txt', 'rt').readlines():
+   record = ln.strip().split('|')
+   record.insert(3, '')
+   outldm.append('|'.join(record))
+open('data0.txt', 'wt').write('\n'.join(outldm) + '\n')
+</pre>
+
+如果在最后一列插入空值，还可以采用简化形式(反可以在一个表达式中完成变换的，均可采用此形式)：
+<pre>
+open('data0.txt', 'wt').write('\n'.join(map(lambda ln: ln.strip() + '|\n', open('data.txt', 'rt').readlines())) + '\n')
+</pre>
+需要注意的是，如果列数据中可能含有 |，那可能会导致 ln.strip().split('|') 出问题。这时候需要采用更复杂的迁移方法。这里就不加赘述了。
+
+使用 devman-dboper.py 迁移
+
+除了上述手工更新的方式之外，devman还提供了一个脚本 devman-dboper.py。devman-dboper.py 只适用于 sqlite3 数据库，假定原数据库为 devman.bk.sqlite3，新数据库为 devman.sqlite3。范例命令序列如下：
+
+<pre>
+$ cp devman.sqlite3 devman.bk.sqlite3
+$ sqlite3 devman.sqlite3
+sqlite3> DROP TABLE updated-table-name;
+$ ./manage.py sycndb
+$ devman-dboper.py . . updated-table-name +col -col ...
+</pre>
+
+devman-dboper.py 的前两个参数分别为输入数据库和输出数据库，取默认值时可以用 . . 代替。默认值分别为：devman.bk.sqlite3 和 devman.sqlite3。其中 devman.bk.sqlite3 是表结构更新前的数据库，devman.sqlite3 是表结构更新后的数据库。
+
+第三个参数为需要迁移数据库的表名，devman-dboper.py 将自动清空 devman.sqlite3新表的所有数据，而后做数据迁移。
+
+随后的参数，即为表操作参数。具体定义如下：
+
+以 + 开头的整数：添加一个空列。例如 +7；
+以 - 开头的整数：删除一列。例如 -4；
+其他参数为表名；
+执行时，添加列和删除列的列号按照均以操作前的原始列号为准，列号从0开始。新添加的列总是为空，并出现在指定列的列号之前。
+
+列定义变更时，无需附加列操作即可完成。前提是原来列的内容能够顺利 INSERT 到新的列之中。
+
+变更数据库类型的迁移
+
+迄今为止，devman 都一直是在使用 sqlite3 数据库，将来可能改用 mysql 或 postgresql。
+
+为支持这类迁移，提供了脚本 devman-dbmigrate.py。使用细节待补充。
