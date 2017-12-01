@@ -1,0 +1,293 @@
+= 概要 =
+Devman 由 ssoauth 认证模块以及 Devman 站点两部分组成。便于管理，在 Devman 服务器上，利用一些安装脚本生成安装包。
+
+= ssoauth 模块编译安装 =
+
+ssoauth 的配置文件，主要储存于 /etc/ssoauth。其中使用到的文件必须归属与 git 用户，git 组。
+
+* shortcuts.txt：当前已成功登录 git 的用户列表，有效期为一小时；
+* ssousers.txt：当前有权限访问子系统的用户信息，必须符合格式规范，也就是说每一行的宽度必须为77字符。可能含有用户口令的MD5，也可能不含有；
+* ssoaccess.txt：当前用户针对子系统的具体访问权限；
+* ssoauth 主要修改 /etc/nsswitch.conf 和 /etc/pam.d/system-auth，介入用户登录过程，以控制对 git 的访问。/etc/ssoauth/etc-setup.patch 列举了对这两个文件所需的修改。/lib/libnss_ssoauth.so.2、/lib/security/pam_ssolocal.so、/lib/security/pam_ssoremote.so、/usr/bin/sso-git-shell.exe 用于支持此项特性。
+
+ssoauth 还提供 ssoauth.exe，通过 apache 的 mod_authnz_external 管理 svn 及 trac 的登录权限。/usr/sbin/ssoauth.exe 用于支持此项特性。新增的 apache 配置文件为：/etc/apache2/modules.d/90_ssoauth.conf。
+
+/usr/sbin/ssoauth_cache_update.py 用于更新 /etc/ssoauth/ssousers.txt 中的密码。此脚本把缓存在 ssousers.txt 中的口令提交到 SSO 服务器确认。如果确认失败则删除此口令，确认成功则保持。登录时若登录用户若已缓存密码，则使用该缓存密码。若缺乏密码，则将用户提交过来的密码提交到 SSO 确认。若确认成功则缓存之，若失败则返回密码错误提示。
+
+== 获取源码 ==
+ git clone https://github.com/zy-sunshine/devman.git
+
+== 编译安装 ==
+操作系统为 Ubuntu 12.04 LTS
+* 创建 git 账户
+git 和 apache 账户为整个系统权限中非常重要的一个账户，由于 Ubuntu 默认有 www-data 账户为默认的 apache 账户，所以我们需要建立这个 git 账户。
+
+ # adduser git
+ ......
+ # gpasswd -a www-data git
+ Adding user www-data to group git
+{{Note|注意，一定要添加 apache 用户到 git 组，以便 apache 可以访问到 ssoauth 的权限配置文件}}
+* 编译代码
+在 ssoauth 目录下执行 scons (要预先安装 scons)，编译无错误输出即成功，scons 简单吧 :P
+
+* 安装程序
+直接执行脚本安装到系统目录中(需要root权限)：
+ ./install_ubuntu.sh
+
+或者执行脚本安装到 dist 目录：
+ mkdir dist && ./install_ubuntu.sh dist
+
+生成的安装目录结构为：
+<pre>
+root@Ubuntu:~/work/devman/ssoauth# tree dist/
+dist/
+├── etc
+│   ├── apache2
+│   │   ├── mods-available
+│   │   │   ├── 90_ssoauth.conf
+│   │   │   └── 91_ssoauth_test.conf
+│   │   └── mods-enabled
+│   │       ├── 90_ssoauth.conf -> ../mods-available/90_ssoauth.conf
+│   │       └── 91_ssoauth_test.conf -> ../mods-available/91_ssoauth_test.conf
+│   └── ssoauth
+│       ├── etc-setup.patch
+│       ├── shortcuts.txt
+│       ├── ssoaccess.txt
+│       └── ssousers.txt
+├── lib
+│   ├── libnss_ssoauth.so.2
+│   └── security
+│       ├── pam_ssolocal.so
+│       └── pam_ssoremote.so
+├── usr
+│   ├── bin
+│   │   ├── sso-git-shell.exe
+│   │   └── sso-showuser.exe
+│   └── sbin
+│       ├── ssoauth_cache_update.py
+│       ├── ssoauth-dev.exe
+│       ├── ssoauth.exe
+│       └── ssoauth_set_password.py
+└── var
+    └── www
+        └── localhost
+            └── htdocs
+                ├── ssoauth-dev-test
+                │   └── index.html
+                └── ssoauth-test
+                    └── index.html
+</pre>
+
+= ssoauth apache https 认证模块部署 =
+* 确定关键目录的权限
+ chown -R git:git /etc/ssoauth
+
+* 安装 authnz_external
+ sudo apt-get install libapache2-mod-authnz-external
+ sudo a2enmod authnz_external
+ echo export APACHE_ARGUMENTS=\"-D AUTHNZ_EXTERNAL\" >> /etc/apache2/envvars
+{{Note|如果是archlinux 发行版本 envvars 配置文件在 /etc/conf.d/apache, gentoo 也有对应的 conf.d 配置文件}}
+* 配置 ssl
+ sudo a2enmod ssl
+ ln -sv ../sites-available/default-ssl /etc/apache2/sites-enabled/000-default-ssl
+更改 /etc/apache2/sites-enabled/000-default-ssl (当然可能默认就是这样的，我忘记了..):
+        DocumentRoot /var/www
+        <Directory /var/www/>
+                Options Indexes FollowSymLinks MultiViews
+                AllowOverride None
+                Order allow,deny
+                allow from all
+        </Directory>
+
+重启 apache2
+ /etc/init.d/apache2 restart
+
+== 验证 ssoauth 安装是否正确 ==
+* 访问 <pre>https://192.168.1.191/localhost/htdocs/ssoauth-dev-test/</pre>
+如果输入用户名密码相同则(eg. admin admin)能够通过https认证那么就说明搭建的 apache authnz_external ssoauth 模块运行正常。
+
+* 访问 <pre>https://192.168.1.191/localhost/htdocs/ssoauth-test/</pre>
+输入事先建立好的用户名和对应的密码如果能通过https认证那么说明ssoauth apache 模块运行正常。
+{{Note|有一个默认的用户 user:test passwd:test 请测试完后务必删除或者更改密码}}
+
+= ssoauth ssh 认证模块部署 =
+== 更改配置文件 ==
+* 更改 sshd_config 配置文件
+<pre>
+# Change to yes to enable challenge-response passwords (beware issues with
+# some PAM modules and threads)
+ChallengeResponseAuthentication yes
+</pre>
+
+<pre>
+sudo /etc/init.d/ssh restart
+</pre>
+关于 ChallengeResponseAuthentication 是与 "keyboard-interactive" 相关的配置, SSH 协议参考:
+
+http://www.snailbook.com/docs/keyboard-interactive.txt
+
+这个选项允许兼容 challenge-response 类型协议, 如我们这里使用的一次密码认证方案.
+
+实际上这个选项钩选后用户的链接请求(此处为零请求, 即没有提供密码的链接请求)会直接传送给PAM模块,我们自己写的PAM中会提前验证用户的 shortcut 中的密码认证是否过期,如果没过期,就通过用户的身份认证.
+
+* 更改 pam 认证模块
+<pre>
+--- nsswitch.conf.orig	2013-04-28 18:36:12.444333049 +0800
++++ nsswitch.conf	2013-04-28 16:48:35.088312762 +0800
+@@ -4,9 +4,9 @@
+ # If you have the `glibc-doc-reference' and `info' packages installed, try:
+ # `info libc "Name Service Switch"' for information about this file.
+ 
+-passwd:         compat
++passwd:         compat ssoauth
+ group:          compat
+-shadow:         compat
++shadow:         compat ssoauth
+ 
+ hosts:          files mdns4_minimal [NOTFOUND=return] dns mdns4
+ networks:       files
+--- shells.orig	2013-04-28 18:34:59.551971599 +0800
++++ shells	2013-04-28 17:04:33.121063400 +0800
+@@ -11,3 +11,4 @@
+ /bin/dash
+ /bin/bash
+ /bin/rbash
++/usr/bin/sso-git-shell.exe
+--- common-auth.orig	2013-04-28 18:33:40.015577218 +0800
++++ common-auth	2013-04-28 17:36:52.358679542 +0800
+@@ -14,7 +14,11 @@
+ # pam-auth-update(8) for details.
+ 
+ # here are the per-package modules (the "Primary" block)
+-auth	[success=1 default=ignore]	pam_unix.so nullok_secure
++#auth	[success=1 default=ignore]	pam_unix.so nullok_secure
++auth	[success=done new_authtok_reqd=ok ignore=ignore auth_err=ignore default=bad]	pam_ssolocal.so /etc/ssoauth
++auth	[success=done new_authtok_reqd=ok ignore=ignore auth_err=ignore default=bad]	pam_unix.so try_first_pass likeauth nodelay
++#auth           [success=done new_authtok_reqd=ok ignore=ignore default=bad]    pam_ssoremote.so /etc/ssoauth
++#auth           required        pam_faildelay.so
+ # here's the fallback if no module succeeds
+ auth	requisite			pam_deny.so
+ # prime the stack with a positive return value if there isn't one already;
+</pre>
+
+== 测试 ssh 功能 ==
+ssh到远程，如果使用ssoauth用户登录，则得到如下提示
+ What do you think I am? A shell?
+ Connection to 192.168.1.190 closed.
+如果是用系统用户，则正常登录。
+
+= Devman website 后台部署 =
+Devman 为该项目的名称，也是该后台管理系统的名称，后台管理界面是维护的主要界面。
+Devman 后台管理系统的设计文档请参考 [[Devman website system|Devman website 后台系统]]
+== 源码安装 ==
+参考 ssoauth 源码获取，同 ssoauth 在同一 git 目录
+<pre>
+# mkdir /home/deploysrcs
+# cd /home/deploysrcs
+# git clone https://github.com/zy-sunshine/devman devman
+# cd devman/devman/srcs/devman
+# mkdir -p /home/apache/devman/{svn,trac}
+# chown -R www-data:www-data /home/apache/devman
+# chmod -R 700 /home/apache/devman
+# ln -sf /home/deploysrcs/devman/devman/scripts/devman.wsgi /home/apache/devman/devman.wsgi
+# cp workdir/config.json /home/apache/devman/
+# cd ../..  # (此目录含有 setup.py)
+# python setup.py install
+</pre>
+
+== 配置 ssoauth 账户密码文件路径 ==
+在 /home/apache/devman/config.json 修改字段 
+
+trial 是关闭开发模式，主要是用户验证方式替换为 apache 验证。
+
+ssoauthdir 指定 apache 共用的用户密码权限文件路径。
+
+ "trial": false,
+ "ssoauthdir": "/etc/ssoauth"
+
+在 db 字段配置数据库路径，如果使用其他数据库请在这配置完成
+ "NAME": "/home/apache/devman/devman.sqlite3",
+
+== 初始化数据库 ==
+<pre>
+DEVMAN_WORKDIR=/home/apache/devman python ../manage.py syncdb
+chown www-data:www-data /home/apache/devman/devman.sqlite3
+</pre>
+
+== 优化代码 ==
+<pre>
+# DEVMAN_WORKDIR=/home/apache/devman python ../manage.py shell
+>> import devman.dmroot.models, devman.dmroot.views
+>> import devman.dmproj.models, devman.dmproj.views
+>> import devman.dmsubsys.models, devman.dmsubsys.views
+# DEVMAN_WORKDIR=/home/apache/devman python -O ../manage.py shell
+>> import devman.dmroot.models, devman.dmroot.views
+>> import devman.dmproj.models, devman.dmproj.views
+>> import devman.dmsubsys.models, devman.dmsubsys.views
+</pre>
+
+== apache 配置 ==
+ sudo apt-get install subversion libapache2-svn
+ sudo apt-get install libapache2-mod-wsgi
+ sudo a2enmod wsgi
+ sudo aptitude install trac
+ /etc/init.d/apache restart
+
+之前在执行 python setup.py install 命令时已经将 apache 配置文件部署到 /etc/apache2/mods-enabled/91_devman.conf
+
+{{Note| apache 配置网站路径需要注意
+/etc/apache2/mods-enabled/91_devman.conf 中的
+/dmprojs/svn
+/dmprojs/trac
+这两个路径是固定的，如果要改变 dmprojs 需要对应在 ssoauth 项目中的 ssodefs.c 文件中对应修改。
+}}
+
+== 测试安装 ==
+主要测试的功能有如下几点：
+
+不要在 devman 后台管理之外编辑权限，因为 devman 后台会统一管理权限，权限控制流程如下：
+
+== 添加用户 ==
+默认管理员账户为 admin admin，请在django后台网站上添加删除修改用户。
+
+如果想要手动修改用户请参考 [[Devman DeveloperGuide#用户与权限对应数据库]]
+
+== 添加subsys ==
+subsys 项是通过后台命令行添加的：
+在 /home/apache/devman/{svn,git,trac} 下添加完成目录后，运行 devman-subsyssync.py 会更新网站数据库，然后在网站后台中进一步对subsys 的成员进行编辑。
+
+subsys 分为三类 git svn trac ，这三类。
+在 /etc/ssoauth/ssoaccess.txt 的同时会更新 DBSubsys，删除或者添加一个 DBSubsys 项。
+/etc/ssoauth/ssoaccess.txt 如下
+<pre>
+t|sunshine                        |                |devman
+</pre>
+#t 这条标记是用来描述 trac 的，还有 s 表示 svn，g 表示 git。
+#sunshine 为用户名
+#devman 表示该项目名称
+
+{{Note|这里描述的是 trac 项目(subsys)，项目名称为 devman，那么对应的就会有一个 /home/apache/devman/trac/devman 目录的存在，关于怎么添加subsys，请参考 [[Devman daily maintain|Devman 日常维护要点]] 文档。}}
+
+== 分配 subsys 访问权限给用户 ==
+新建一个 DBSubsysMember 描述项，其中有两个 foreign key 分别关联 DBSubsys DBMember，表示该 Subsys 成员中有该用户，也是一个松耦合的描述方式。
+
+在 用户权限->成员 页面添加用户，添加成功后通过该页面打开用户信息配置，勾选 git svn trac 相应权限，确定提交。
+
+在 子系统页面中，需要添加成员的子系统项目点击编辑，勾选刚刚开通权限的用户，确定提交。
+
+此时我们的用户已经添加并且开通权限成功，接下来就可以访问相应的项目页面，如果为 git svn 则可以拉取相应仓库中的代码。
+
+没有添加 test1 成员到子项目时，不能访问子项目页面，如下图：
+
+[[文件:User_subsys_add_w1024.png]]
+
+当添加 test1 成员到子项目时，可以访问 trac 页面，如下图：
+
+[[文件:User_subsys_add_ok_w1024.png]]
+
+= 常见错误 =
+git clone xxx@xxx:xxx.git
+Could not chdir to home directory /home/apache/devman/git: Permission denied
+请检查 /home/apache/devman/git 路径中每个文件夹的权限是否可以被git用户访问
+
+ sudo chmod 755 /home/apache/devman/
