@@ -1,4 +1,3 @@
-[[Category:ProjectManagement]]
 Devman 现在文档已经基本完成，程序代码功能测试通过，但是其中的 SSO 同步功能都关闭了。
 
 = Devman 文档 =
