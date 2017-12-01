@@ -114,3 +114,7 @@ remote-user-auth.* = enabled
 [trac]
 obey_remote_user_header = true
 </pre>
+
+== 一些坑 ==
+* 详细的 nginx config 请见 devman/scripts/devman_nginx.conf
+* 如果配置好后页面访问依然出现 401 Authorization Required，有可能是 nginx -> uwsgi 相对路径转换有问题，关于nginx不同版本可以尝试开启或者关闭 uwsgi_modifier1 30; 具体请见 devman_nginx.conf
